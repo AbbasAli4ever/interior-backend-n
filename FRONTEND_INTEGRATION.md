@@ -14,8 +14,9 @@
 4. [API Reference](#4-api-reference)
    - [Auth Endpoints](#41-auth-endpoints)
    - [Design Endpoints](#42-design-endpoints)
-   - [OpenAI Prompt & Image Generation](#43-openai-prompt--image-generation)
-   - [Flux Image Generation](#44-flux-image-generation)
+   - [Amazon S3 — Pre-signed Upload](#43-amazon-s3--pre-signed-upload)
+   - [OpenAI Prompt & Image Generation](#44-openai-prompt--image-generation)
+   - [Flux Image Generation](#45-flux-image-generation)
 5. [Image Upload (Expo)](#5-image-upload-expo)
 6. [Complete Flow Example](#6-complete-flow-example)
 7. [Error Handling](#7-error-handling)
@@ -166,10 +167,8 @@ const getMe = async () => {
 const restoreSession = async () => {
   try {
     const user = await getMe();
-    // Session valid — set user in state
     setUser(user);
   } catch {
-    // Token expired or logged out — redirect to login
     setUser(null);
   }
 };
@@ -177,7 +176,7 @@ const restoreSession = async () => {
 
 ---
 
-### 2.5 Google OAuth (Expo)
+### 2.4 Google OAuth (Expo)
 
 The backend expects a Google `idToken` — get it from `expo-auth-session` or `@react-native-google-signin/google-signin`, then send it:
 
@@ -202,7 +201,7 @@ const googleLogin = async (idToken: string) => {
 
 ---
 
-### 2.6 Apple Sign In (Expo)
+### 2.5 Apple Sign In (Expo)
 
 Use `expo-apple-authentication` to get the `identityToken`, then send:
 
@@ -237,7 +236,7 @@ const appleLogin = async () => {
 
 ---
 
-### 2.7 Logout
+### 2.6 Logout
 
 ```ts
 // POST /auth/logout  (requires Authorization: Bearer <access_token>)
@@ -257,7 +256,7 @@ const logout = async () => {
 | `access_token` | 15 minutes | `SecureStore` |
 | `refresh_token` | 7 days | `SecureStore` |
 
-The `access_token` is validated on the server on every protected request. If it's expired or the user is logged out (no `refreshToken` in DB), the server returns `401`.
+The `access_token` is validated on every protected request. If it's expired or the user is logged out (no `refreshToken` in DB), the server returns `401`.
 
 ### Refresh tokens
 
@@ -329,7 +328,6 @@ const createDesign = async (design: CreateDesignPayload) => {
 {
   "category": "INTERIOR",
   "originalImageUrl": "https://example.com/original.jpg",
-  "resultImageUrl": "https://example.com/result.jpg",
   "location": "Living Room",
   "style": "Modern",
   "colorPalette": "Warm Neutrals",
@@ -341,7 +339,6 @@ const createDesign = async (design: CreateDesignPayload) => {
 |-------|------|----------|--------|
 | `category` | string | ✅ | `INTERIOR`, `EXTERIOR`, `LANDSCAPE`, `NEW_FLOORING` |
 | `originalImageUrl` | string | ✅ | URL of uploaded image |
-| `resultImageUrl` | string | ❌ | URL of AI-generated result |
 | `location` | string | ✅ | e.g. `"Living Room"`, `"Backyard"` |
 | `style` | string | ✅ | e.g. `"Modern"`, `"Bohemian"` |
 | `colorPalette` | string | ✅ | e.g. `"High-Contrast"`, `"Warm Neutrals"` |
@@ -351,7 +348,73 @@ const createDesign = async (design: CreateDesignPayload) => {
 
 ---
 
-### 4.3 OpenAI Prompt & Image Generation
+### 4.3 Amazon S3 — Pre-signed Upload
+
+Use this flow to upload images directly from the device to S3 without routing them through the backend server. This is the recommended approach for uploading room photos before creating a design.
+
+#### Get Pre-signed Upload URL
+
+```
+GET /amazon-s3/presigned-url?fileType=image/jpeg
+Authorization: Bearer <access_token>
+```
+
+```ts
+const getPresignedUrl = async (fileType: string) => {
+  const { data } = await api.get('/amazon-s3/presigned-url', {
+    params: { fileType },
+  });
+  return data;
+  // { uploadUrl: string, publicUrl: string, s3Key: string }
+};
+```
+
+**Query params:**
+
+| Param | Type | Required | Description |
+|-------|------|----------|-------------|
+| `fileType` | string | ✅ | MIME type — `image/jpeg`, `image/png`, `image/webp` |
+
+**Response (200):**
+```json
+{
+  "uploadUrl": "https://swiftnine-apps.s3.eu-north-1.amazonaws.com/interior-app/uuid.jpg?X-Amz-...",
+  "publicUrl": "https://swiftnine-apps.s3.eu-north-1.amazonaws.com/interior-app/uuid.jpg",
+  "s3Key": "interior-app/uuid.jpg"
+}
+```
+
+The `uploadUrl` is a **pre-signed PUT URL** that expires in **5 minutes**. Use it to upload the file directly from the device:
+
+```ts
+// Upload image directly to S3 from device
+const uploadImageToS3 = async (imageUri: string): Promise<string> => {
+  // 1. Get pre-signed URL
+  const { uploadUrl, publicUrl } = await getPresignedUrl('image/jpeg');
+
+  // 2. Read image as blob
+  const response = await fetch(imageUri);
+  const blob = await response.blob();
+
+  // 3. PUT directly to S3 (no auth header — URL is pre-signed)
+  await fetch(uploadUrl, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'image/jpeg' },
+    body: blob,
+  });
+
+  // 4. Return the permanent public URL
+  return publicUrl;
+};
+```
+
+**Errors:** `400 Bad Request` — missing `fileType` query param.
+
+> **Tip:** Call `uploadImageToS3` first, then pass the returned `publicUrl` as `originalImageUrl` when creating a design with `POST /designs`.
+
+---
+
+### 4.4 OpenAI Prompt & Image Generation
 
 All endpoints under `/openai-prompt-generation`.
 
@@ -376,6 +439,8 @@ const generatePrompt = async (designId: string) => {
   "prompt": "A breathtaking modern living room bathed in warm afternoon sunlight..."
 }
 ```
+
+**Errors:** `404` design not found, `401` unauthorized, `500` OpenAI failure.
 
 ---
 
@@ -415,7 +480,7 @@ const generatePromptWithImage = async (designId: string, imageUri: string) => {
 ---
 
 #### POST /openai-prompt-generation/public-generate-image
-**No auth.** Uploads room image + designId → returns a DALL-E 3 generated image URL.
+**No auth.** Uploads room image + designId → returns a DALL-E 3 generated image URL (uploaded to S3).
 
 ```ts
 const generateImage = async (designId: string, imageUri: string) => {
@@ -440,7 +505,7 @@ const generateImage = async (designId: string, imageUri: string) => {
 ```json
 {
   "success": true,
-  "imageUrl": "https://oaidalleapi...dalle3_generated.png",
+  "imageUrl": "https://swiftnine-apps.s3.eu-north-1.amazonaws.com/interior-app/uuid.jpg",
   "roomDescription": "A rectangular room...",
   "designDirective": "Redesign this exact room in Modern style...",
   "fullPromptSentToDalle": "You are generating a photorealistic interior design render...",
@@ -486,12 +551,22 @@ const generateImageFromDto = async (
 };
 ```
 
+**Body fields:**
+
+| Field | Type | Required |
+|-------|------|----------|
+| `style` | string | ✅ |
+| `colorPalette` | string | ✅ |
+| `location` | string | ✅ |
+| `category` | string | ✅ |
+| `image` | file | ✅ |
+
 **Response:** Same structure as `public-generate-image`.
 
 ---
 
 #### POST /openai-prompt-generation/public-advanced-edit
-**No auth.** Advanced pipeline (mocked CV: room segmentation, depth map, floor detection). Takes image + designId + a natural language prompt for what to add.
+**No auth.** Advanced pipeline (mocked CV: room segmentation, depth map, floor detection). Takes image + designId + a natural language prompt describing the edit.
 
 ```ts
 const advancedEdit = async (designId: string, prompt: string, imageUri: string) => {
@@ -533,53 +608,41 @@ const advancedEdit = async (designId: string, prompt: string, imageUri: string) 
 
 ---
 
-### 4.4 Flux Image Generation
+### 4.5 Flux Image Generation
 
 #### POST /flux-image-generation/flux-image-generation
-**Auth required.** Runs an image-to-image job via Flux Pro. Takes design params + image. Polls BFL API until result is ready (~10–60 seconds).
+**Auth required.** Runs an image-to-image job via Flux Pro. Fetches the original image from `design.originalImageUrl`, submits to the BFL API, polls until ready (~10–60 seconds), and uploads the result to S3.
 
 ```ts
-const generateFluxImage = async (
-  imageUri: string,
-  category: string,
-  location: string,
-  style: string,
-  colorPalette: string,
-) => {
-  const formData = new FormData();
-  formData.append('category', category);
-  formData.append('location', location);
-  formData.append('style', style);
-  formData.append('colorPalette', colorPalette);
-  formData.append('image', {
-    uri: imageUri,
-    type: 'image/jpeg',
-    name: 'room.jpg',
-  } as any);
-
+const generateFluxImage = async (designId: string) => {
   // This can take up to 60 seconds — show a loading state
   const { data } = await api.post(
     '/flux-image-generation/flux-image-generation',
-    formData,
-    {
-      headers: { 'Content-Type': 'multipart/form-data' },
-      timeout: 90000, // 90s timeout
-    },
+    { designId },
+    { timeout: 90000 }, // 90s timeout
   );
   return data;
 };
+```
+
+**Request body:**
+```json
+{ "designId": "uuid-of-existing-design" }
 ```
 
 **Response:**
 ```json
 {
   "success": true,
-  "imageUrl": "https://cdn.bfl.ml/results/...",
-  "promptUsed": "must: keep the dimensions same...\ninterior\nLiving Room\nModern\nWarm earth tones"
+  "imageUrl": "https://swiftnine-apps.s3.eu-north-1.amazonaws.com/interior-app/uuid.jpg",
+  "promptUsed": "must: keep the dimensions same...\ninterior\nLiving Room\nModern\nWarm earth tones",
+  "s3Key": "interior-app/uuid.jpg"
 }
 ```
 
-> Set `BFL_API_KEY` in `.env` to your Black Forest Labs API key.
+**Errors:** `400` missing designId, `404` design not found, `500` Flux API failure.
+
+> **Note:** The design must have `originalImageUrl` set. Create the design first with `POST /designs`, then call this endpoint. Set `BFL_API_KEY` in `.env` to your Black Forest Labs API key.
 
 ---
 
@@ -644,25 +707,27 @@ const takePhoto = async (): Promise<string | null> => {
 
 ## 6. Complete Flow Example
 
-This is the recommended end-to-end flow for generating an AI redesign:
+### Recommended end-to-end flow
 
 ```
 User picks room photo
        ↓
-POST /designs  (create design record, save originalImageUrl)
+GET  /amazon-s3/presigned-url?fileType=image/jpeg   (get S3 upload URL)
        ↓
-POST /openai-prompt-generation/public-generate-image-dto
-       or
-POST /flux-image-generation/flux-image-generation  (auth required)
+PUT  <presignedUrl>   (upload image directly to S3 from device)
        ↓
-Receive imageUrl  (DALL-E 3 or Flux Pro result)
+POST /designs   (create design record with returned publicUrl as originalImageUrl)
        ↓
-PATCH /designs/:id  (save resultImageUrl back — when endpoint added)
+POST /flux-image-generation/flux-image-generation   (auth, uses design.originalImageUrl)
+    OR
+POST /openai-prompt-generation/public-generate-image-dto   (no auth, pass image + params)
+       ↓
+Receive imageUrl (S3 URL of the AI-generated result)
        ↓
 Display result to user
 ```
 
-### Example screen code
+### Example screen code (DTO flow — no auth required)
 
 ```tsx
 import React, { useState } from 'react';
@@ -721,6 +786,39 @@ export default function DesignScreen() {
 }
 ```
 
+### Example: Flux flow (auth required, via S3 pre-signed upload)
+
+```ts
+const generateWithFlux = async (imageUri: string) => {
+  // 1. Upload image to S3
+  const { uploadUrl, publicUrl } = await getPresignedUrl('image/jpeg');
+  const blob = await (await fetch(imageUri)).blob();
+  await fetch(uploadUrl, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'image/jpeg' },
+    body: blob,
+  });
+
+  // 2. Create design record
+  const { data: design } = await api.post('/designs', {
+    category: 'INTERIOR',
+    originalImageUrl: publicUrl,
+    location: 'Living Room',
+    style: 'Modern',
+    colorPalette: 'Warm earth tones',
+  });
+
+  // 3. Run Flux generation (~10–60s)
+  const { data: result } = await api.post(
+    '/flux-image-generation/flux-image-generation',
+    { designId: design.id },
+    { timeout: 90000 },
+  );
+
+  return result.imageUrl; // S3 URL of generated image
+};
+```
+
 ---
 
 ## 7. Error Handling
@@ -737,11 +835,11 @@ All errors follow NestJS's default format:
 
 | Status | Meaning | Common causes |
 |--------|---------|---------------|
-| `400` | Bad Request | Missing/invalid fields, email already exists |
+| `400` | Bad Request | Missing/invalid fields, email already exists, missing query param |
 | `401` | Unauthorized | Missing or expired `access_token` |
 | `403` | Forbidden | Wrong password, invalid refresh token, logged out |
 | `404` | Not Found | Design not found or belongs to another user |
-| `500` | Internal Server Error | OpenAI/Flux API failure |
+| `500` | Internal Server Error | OpenAI/Flux/S3 API failure |
 
 ### Helper
 
@@ -791,7 +889,7 @@ interface Design {
   location: string;
   style: string;
   colorPalette: string;
-  seedUsed: bigint | null;
+  seedUsed: number | null;
   createdAt: string; // ISO date string
 }
 ```
@@ -802,6 +900,16 @@ interface Design {
 interface AuthTokens {
   access_token: string;   // JWT, expires in 15 minutes
   refresh_token: string;  // JWT, expires in 7 days
+}
+```
+
+### S3 Presigned URL Response
+
+```ts
+interface PresignedUrlResponse {
+  uploadUrl: string;  // Pre-signed PUT URL, expires in 5 minutes
+  publicUrl: string;  // Permanent public S3 URL
+  s3Key: string;      // e.g. "interior-app/uuid.jpg"
 }
 ```
 
@@ -822,6 +930,11 @@ POST  /auth/logout              Bearer: access_token
 POST  /auth/oauth/google        { idToken }
 POST  /auth/oauth/apple         { identityToken, fullName? }
 
+── Amazon S3 ─────────────────────────────────
+GET   /amazon-s3/presigned-url?fileType=image/jpeg   Bearer: access_token
+      → { uploadUrl, publicUrl, s3Key }
+      Then: PUT <uploadUrl> with image blob (no auth header)
+
 ── Designs ───────────────────────────────────
 POST  /designs                  Bearer: access_token + JSON body
 
@@ -835,5 +948,5 @@ POST  /openai-prompt-generation/public-advanced-edit         multipart
 GET   /openai-prompt-generation/get-picture-generation?designId=<id>
 
 ── Flux (auth required) ──────────────────────
-POST  /flux-image-generation/flux-image-generation           multipart
+POST  /flux-image-generation/flux-image-generation   { designId }
 ```
