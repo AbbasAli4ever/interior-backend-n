@@ -14,9 +14,10 @@
 4. [API Reference](#4-api-reference)
    - [Auth Endpoints](#41-auth-endpoints)
    - [Design Endpoints](#42-design-endpoints)
-   - [Amazon S3 — Pre-signed Upload](#43-amazon-s3--pre-signed-upload)
-   - [OpenAI Prompt & Image Generation](#44-openai-prompt--image-generation)
-   - [Flux Image Generation](#45-flux-image-generation)
+   - [Design History](#43-design-history)
+   - [Amazon S3 — Pre-signed Upload](#44-amazon-s3--pre-signed-upload)
+   - [OpenAI Prompt & Image Generation](#45-openai-prompt--image-generation)
+   - [Flux Image Generation](#46-flux-image-generation)
 5. [Image Upload (Expo)](#5-image-upload-expo)
 6. [Complete Flow Example](#6-complete-flow-example)
 7. [Error Handling](#7-error-handling)
@@ -348,7 +349,51 @@ const createDesign = async (design: CreateDesignPayload) => {
 
 ---
 
-### 4.3 Amazon S3 — Pre-signed Upload
+### 4.3 Design History
+
+#### GET /design-history
+**Auth required.** Returns all designs created by the authenticated user, newest first. Image URLs are auto-resolved — if stored as S3 keys, they are converted to pre-signed download URLs on the fly.
+
+```ts
+const getDesignHistory = async () => {
+  const { data } = await api.get('/design-history');
+  return data; // { success: true, data: DesignHistoryEntry[] }
+};
+```
+
+**Response (200):**
+```json
+{
+  "success": true,
+  "data": [
+    {
+      "id": "uuid",
+      "createdAt": "2026-03-25T10:00:00.000Z",
+      "originalImageKey": "interior-app/uuid.jpg",
+      "originalImageUrl": "https://swiftnine-apps.s3.eu-north-1.amazonaws.com/interior-app/uuid.jpg?X-Amz-...",
+      "resultImageKey": "interior-app/uuid2.jpg",
+      "resultImageUrl": "https://swiftnine-apps.s3.eu-north-1.amazonaws.com/interior-app/uuid2.jpg?X-Amz-..."
+    }
+  ]
+}
+```
+
+| Field | Type | Description |
+|-------|------|-------------|
+| `id` | string | Design UUID |
+| `createdAt` | string | ISO date string, newest first |
+| `originalImageKey` | string\|null | Raw S3 key or original URL stored in DB |
+| `originalImageUrl` | string\|null | Pre-signed URL (if S3 key) or original URL — use this to display |
+| `resultImageKey` | string\|null | Raw S3 key or result URL stored in DB |
+| `resultImageUrl` | string\|null | Pre-signed URL (if S3 key) or result URL — use this to display |
+
+> **Note:** Always use `originalImageUrl` / `resultImageUrl` for display — not the key fields. Pre-signed URLs expire, so avoid caching them long-term.
+
+**Error:** `401 Unauthorized` — missing or expired access token.
+
+---
+
+### 4.4 Amazon S3 — Pre-signed Upload
 
 Use this flow to upload images directly from the device to S3 without routing them through the backend server. This is the recommended approach for uploading room photos before creating a design.
 
@@ -414,7 +459,7 @@ const uploadImageToS3 = async (imageUri: string): Promise<string> => {
 
 ---
 
-### 4.4 OpenAI Prompt & Image Generation
+### 4.5 OpenAI Prompt & Image Generation
 
 All endpoints under `/openai-prompt-generation`.
 
@@ -608,7 +653,7 @@ const advancedEdit = async (designId: string, prompt: string, imageUri: string) 
 
 ---
 
-### 4.5 Flux Image Generation
+### 4.6 Flux Image Generation
 
 #### POST /flux-image-generation/flux-image-generation
 **Auth required.** Runs an image-to-image job via Flux Pro. Fetches the original image from `design.originalImageUrl`, submits to the BFL API, polls until ready (~10–60 seconds), and uploads the result to S3.
@@ -894,6 +939,19 @@ interface Design {
 }
 ```
 
+### DesignHistoryEntry (from `/design-history`)
+
+```ts
+interface DesignHistoryEntry {
+  id: string;
+  createdAt: string;           // ISO date string, newest first
+  originalImageKey: string | null;  // raw S3 key or URL stored in DB
+  originalImageUrl: string | null;  // pre-signed or direct URL — use for display
+  resultImageKey: string | null;    // raw S3 key or URL stored in DB
+  resultImageUrl: string | null;    // pre-signed or direct URL — use for display
+}
+```
+
 ### Auth Tokens
 
 ```ts
@@ -937,6 +995,10 @@ GET   /amazon-s3/presigned-url?fileType=image/jpeg   Bearer: access_token
 
 ── Designs ───────────────────────────────────
 POST  /designs                  Bearer: access_token + JSON body
+
+── Design History ────────────────────────────
+GET   /design-history           Bearer: access_token
+      → { success: true, data: [{ id, createdAt, originalImageUrl, resultImageUrl, ... }] }
 
 ── OpenAI (no auth) ──────────────────────────
 POST  /openai-prompt-generation/public-generate-prompt       multipart
