@@ -9,6 +9,7 @@ WORKDIR /app
 # Copy package files
 COPY package*.json ./
 COPY tsconfig.json ./
+COPY scripts ./scripts/
 COPY prisma ./prisma/
 
 # Install dependencies (This creates a fresh node_modules for Linux)

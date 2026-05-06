@@ -189,14 +189,14 @@ You need to change the ${dto.category}.
 Make the style ${dto.style}.
 The color palette should be ${dto.colorPalette}.`;
 
-      // Submit job to Flux Kontext Pro API (image-to-image editing)
+      // Submit job to FLUX.2 Pro image-editing API (image-to-image editing)
       const bflBase = process.env.BFL_API_ENDPOINT || 'https://api.bfl.ai';
-      const endpoint = `${bflBase.replace(/\/$/, '')}/v1/flux-kontext-pro`;
+      const endpoint = `${bflBase.replace(/\/$/, '')}/v1/flux-2-pro-preview`;
       const maskedApiKey = apiKey ? `${apiKey.slice(0, 8)}...` : null;
       const imageBase64 = originalBuffer.toString('base64');
       
       const estimatedPriceCents = 5; // Flux Kontext Pro is $0.05 per image
-      console.info('[FluxImageGeneration] Submitting job to Flux Kontext Pro:', {
+      console.info('[FluxImageGeneration] Submitting job to FLUX.2 Pro:', {
         designId,
         endpoint,
         apiKeySet: !!apiKey,
@@ -217,10 +217,8 @@ The color palette should be ${dto.colorPalette}.`;
           body: JSON.stringify({
             prompt,
             input_image: `data:${originalContentType};base64,${imageBase64}`,
-            prompt_upsampling: false,
             output_format: 'jpeg',
             safety_tolerance: 2,
-            aspect_ratio: '1:1',
           }),
         },
         'submitJob',
@@ -342,7 +340,7 @@ The color palette should be ${dto.colorPalette}.`;
     if (user.freeTrialsLeft && user.freeTrialsLeft > 0) {
       await this.prisma.user.update({
         where: { id: userId },
-        data: { freeTrialsLeft: { decrement: 1 } as unknown as Prisma.IntFieldUpdateOperationsInput },
+        data: { freeTrialsLeft: { decrement: 1 } },
       });
       return;
     }
@@ -363,7 +361,7 @@ The color palette should be ${dto.colorPalette}.`;
       if (usable) {
         await this.prisma.subscription.update({
           where: { id: usable.id },
-          data: { usedCredits: { increment: 1 } as unknown as Prisma.IntFieldUpdateOperationsInput },
+          data: { usedCredits: { increment: 1 } },
         });
         return;
       }
